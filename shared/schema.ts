@@ -225,6 +225,9 @@ export const users = pgTable("users", {
   lockReason: varchar("lock_reason", { length: 32 }).$type<"failed_logins" | "inactive">(),
   // Сколько блокировок подряд в пределах суток: срок временной блокировки удваивается.
   lockStreak: integer("lock_streak").notNull().default(0),
+  // Когда отправлено предупреждение о блокировке за неактивность (0506). Новое предупреждение уходит,
+  // только если после прошлого человек снова был активен.
+  inactivityWarnedAt: timestamp("inactivity_warned_at", { withTimezone: true }),
 }, (table) => ({
   createdAtIdx: index("users_created_at_idx").on(table.createdAt),
 }));
@@ -3436,6 +3439,7 @@ export const insertUserSchema = createInsertSchema(users).omit({
   lockedUntil: true,
   lockReason: true,
   lockStreak: true,
+  inactivityWarnedAt: true,
 });
 
 export const embeddingProviderTypes = ["gigachat", "custom", "aitunnel", "unica"] as const;
@@ -11662,6 +11666,8 @@ export const authPolicySettings = pgTable("auth_policy_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
   // Политика паролей (shared/password-policy.ts); пусто — по умолчанию.
   passwordPolicy: jsonb("password_policy").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+  // Политика сеансов и неактивных учётных записей (shared/session-policy.ts); пусто — по умолчанию.
+  sessionPolicy: jsonb("session_policy").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
 }, (table) => ({
   localLoginModeChk: check("auth_policy_settings_local_login_mode_chk", sql`${table.localLoginMode} IN ('all', 'admins_only')`),
 }));
