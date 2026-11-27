@@ -8283,6 +8283,11 @@ export type AsrCompletionJobActionInsertRecord = typeof asrCompletionJobActions.
 export type AgentAction = typeof agentActions.$inferSelect;
 export type AgentActionInsert = typeof agentActions.$inferInsert;
 
+/**
+ * Журнал блокировок: отказы операции по нехватке кредитов пространства (27.11.2026). Поля `limit_*`,
+ * `usage_snapshot`, `upgrade_available`, `is_soft` остались от удалённых тарифных лимитов и новыми
+ * записями не заполняются.
+ */
 export const guardBlockEvents = pgTable(
   "guard_block_events",
   {
@@ -8306,6 +8311,12 @@ export const guardBlockEvents = pgTable(
     actorType: text("actor_type"),
   actorId: text("actor_id"),
   isSoft: boolean("is_soft").notNull().default(false),
+  /** Сколько кредитов (в сотых) требовала операция. */
+  requiredCents: bigint("required_cents", { mode: "number" }),
+  /** Сколько было на балансе в момент отказа. */
+  availableCents: bigint("available_cents", { mode: "number" }),
+  /** Ближайшее пополнение по тарифу; null — пополнения нет. */
+  resetsAt: timestamp("resets_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
   },
   (table) => ({
@@ -11461,10 +11472,9 @@ export type DirectorySyncCounters = {
   membershipsAdded: number;
   membershipsRemoved: number;
   conflicts: number;
-  limitBlocked: number;
 };
 export type DirectorySyncIssue = {
-  kind: "email_conflict" | "member_limit" | "invalid_entry";
+  kind: "email_conflict" | "invalid_entry";
   externalId?: string;
   userId?: string;
   workspaceId?: string;
