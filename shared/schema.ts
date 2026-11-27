@@ -174,6 +174,27 @@ const ltree = customType<{ data: string; driverData: string }>({
     return "ltree";
   },
 });
+/**
+ * Секретная колонка: в базе лежит шифротекст, в коде — открытое значение. Шифрует сервер: он регистрирует
+ * кодек (server/secret-columns.ts) поверх механизма секретов интеграций. Без кодека (клиент, зеркала схемы в
+ * сервисах) значение идёт как есть. Пустая строка не шифруется.
+ */
+export type SecretColumnCodec = { seal(value: string): string; open(value: string): string };
+let secretColumnCodec: SecretColumnCodec | null = null;
+export function registerSecretColumnCodec(codec: SecretColumnCodec | null): void {
+  secretColumnCodec = codec;
+}
+const secretText = customType<{ data: string; driverData: string }>({
+  dataType() {
+    return "text";
+  },
+  toDriver(value) {
+    return value && secretColumnCodec ? secretColumnCodec.seal(value) : value;
+  },
+  fromDriver(value) {
+    return value && secretColumnCodec ? secretColumnCodec.open(value) : value;
+  },
+});
 
 // Users table for platform authentication
 export const userRoles = ["admin", "user"] as const;
@@ -1264,7 +1285,7 @@ export const smtpSettings = pgTable("smtp_settings", {
   useTls: boolean("use_tls").notNull().default(false),
   useSsl: boolean("use_ssl").notNull().default(false),
   username: varchar("username", { length: 255 }),
-  password: varchar("password", { length: 255 }),
+  password: secretText("password"),
   fromEmail: varchar("from_email", { length: 255 }).notNull(),
   fromName: varchar("from_name", { length: 255 }),
   updatedByAdminId: varchar("updated_by_admin_id").references(() => users.id, { onDelete: "set null" }),
@@ -3969,7 +3990,7 @@ export const embeddingProviders = pgTable("embedding_providers", {
   isGlobal: boolean("is_global").notNull().default(false),
   tokenUrl: text("token_url").notNull(),
   embeddingsUrl: text("embeddings_url").notNull(),
-  authorizationKey: text("authorization_key").notNull(),
+  authorizationKey: secretText("authorization_key").notNull(),
   scope: text("scope").notNull(),
   // DEPRECATED: «Модель по умолчанию» провайдера больше НЕ источник истины для рантайма —
   // модель эмбеддинга берётся строго из глобальных RAG-настроек (rag_global_settings).
@@ -4149,7 +4170,7 @@ export const llmProviders = pgTable("llm_providers", {
   isGlobal: boolean("is_global").notNull().default(false),
   tokenUrl: text("token_url").notNull(),
   completionUrl: text("completion_url").notNull(),
-  authorizationKey: text("authorization_key").notNull(),
+  authorizationKey: secretText("authorization_key").notNull(),
   scope: text("scope").notNull(),
   model: text("model").notNull(),
   availableModels: jsonb("available_models")
