@@ -6,6 +6,7 @@ import { closeCache } from "./cache";
 import { getAppProcessRole, isJanitorProcessRole } from "./config/process-role";
 import { db } from "./db";
 import { createLogger } from "./lib/logger";
+import { assertDeploymentModeMatchesApi, assertDeploymentProfile } from "./deployment-profile";
 import {
   startJanitorOrchestrator,
   stopBackgroundRuns,
@@ -81,6 +82,9 @@ function delay(ms: number): Promise<void> {
 
 async function bootstrapRuntime(): Promise<void> {
   validateRuntimeConfiguration();
+  // Облако: без Redis и с открытыми метриками уборщик не стартует; режим сверяется с API.
+  assertDeploymentProfile();
+  await assertDeploymentModeMatchesApi();
 
   const role = getAppProcessRole();
   if (!isJanitorProcessRole()) {
