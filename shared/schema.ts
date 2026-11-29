@@ -4268,10 +4268,11 @@ export const ocrProviders = pgTable(
 
 /**
  * Провайдеры генерации изображений — свой раздел админки, не LLM: адрес сервиса, авторизация, таймаут.
- * Протокол `openai_images` — стандарт Images API (`/images/generations`, `/images/edits`): его отдают наш
- * сервис изображений, vLLM-Omni и облачные шлюзы. Ключ хранится зашифрованным (`secret-storage`).
+ * Протокол `openai_images` — стандарт Images API (`/images/generations`, `/images/edits`): его отдают
+ * vLLM-Omni и облачные шлюзы. Протокол `imagegen_jobs` — сервис изображений Уники (ImageGen): задача в очереди
+ * (`/jobs`), опрос статуса, картинка в Files API. Ключ хранится зашифрованным (`secret-storage`).
  */
-export const imageGenerationProtocols = ["openai_images"] as const;
+export const imageGenerationProtocols = ["openai_images", "imagegen_jobs"] as const;
 export type ImageGenerationProtocol = (typeof imageGenerationProtocols)[number];
 export const imageGenerationAuthModes = ["bearer", "none"] as const;
 export type ImageGenerationAuthMode = (typeof imageGenerationAuthModes)[number];
