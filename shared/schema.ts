@@ -7632,6 +7632,8 @@ export const agentSessionCommands = pgTable(
     idempotencyKey: text("idempotency_key"),
     createdAt: timestamp("created_at", { withTimezone: true }).default(sql`CURRENT_TIMESTAMP`).notNull(),
     consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    // Забрано шагом агента, но ещё не подтверждено точкой восстановления (H-86): после падения отдаётся снова.
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
   },
   (table) => ({
     sessionIdx: index("agent_session_commands_session_idx").on(table.sessionId),
