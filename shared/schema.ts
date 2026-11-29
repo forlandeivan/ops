@@ -11689,6 +11689,21 @@ export type DirectorySyncRun = typeof directorySyncRuns.$inferSelect;
 export type DirectorySyncRunInsert = typeof directorySyncRuns.$inferInsert;
 
 /** Политика входа уровня установки (singleton). */
+/**
+ * Ключи подписи сервисных токенов (ES256): монолит подписывает короткие токены на вызов внутреннего сервиса,
+ * сервисы проверяют их открытым ключом из JWKS. Ключ создаётся сам, закрытая часть — шифротекстом.
+ */
+export const serviceSigningKeys = pgTable("service_signing_keys", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()::text`),
+  kid: varchar("kid", { length: 64 }).notNull().unique(),
+  algorithm: varchar("algorithm", { length: 16 }).notNull().default("ES256"),
+  publicJwk: jsonb("public_jwk").$type<Record<string, string>>().notNull(),
+  privateKey: secretText("private_key").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+});
+export type ServiceSigningKey = typeof serviceSigningKeys.$inferSelect;
+
 export const authPolicySettings = pgTable("auth_policy_settings", {
   id: varchar("id").primaryKey().default("auth_policy_settings_singleton"),
   localLoginMode: text("local_login_mode").$type<LocalLoginMode>().notNull().default("all"),
