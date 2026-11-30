@@ -24,7 +24,10 @@ ENV NODE_ENV=production
 
 WORKDIR /app
 
-RUN apt-get update \
+# Смена даты сбрасывает кэш слоя: иначе CI берёт старый слой без свежих исправлений Debian (Trivy).
+ARG APT_REFRESH=2026-11-30
+RUN echo "apt refresh ${APT_REFRESH}" \
+    && apt-get update \
     && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 
