@@ -7151,6 +7151,45 @@ export const chatMessageFeedback = pgTable(
   }),
 );
 
+/**
+ * История оценок ответов (H-148): постановка (`put`) и снятие (`delete`) — событием. Сама оценка в
+ * `chat_message_feedback` по-прежнему одна на (ответ, пользователь) и затирается сменой, а снятый дизлайк с причиной
+ * остаётся здесь для отбора провалов. Удаляется вместе с чатом, сообщением и пространством.
+ */
+export const chatMessageFeedbackEventActions = ["put", "delete"] as const;
+export type ChatMessageFeedbackEventAction = (typeof chatMessageFeedbackEventActions)[number];
+
+export const chatMessageFeedbackEvents = pgTable(
+  "chat_message_feedback_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: varchar("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    chatId: varchar("chat_id")
+      .notNull()
+      .references(() => chatSessions.id, { onDelete: "cascade" }),
+    agentMessageId: varchar("agent_message_id")
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    userId: varchar("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    action: varchar("action", { length: 16 }).$type<ChatMessageFeedbackEventAction>().notNull(),
+    vote: text("vote").$type<ChatFeedbackVote>(),
+    reasonCode: text("reason_code").$type<ChatFeedbackReasonCode>(),
+    reasonText: text("reason_text"),
+    createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+  },
+  (table) => ({
+    chatCreatedIdx: index("chat_message_feedback_events_chat_created_idx").on(table.chatId, table.createdAt),
+    messageIdx: index("chat_message_feedback_events_message_idx").on(table.agentMessageId),
+    workspaceCreatedIdx: index("chat_message_feedback_events_workspace_created_idx").on(table.workspaceId, table.createdAt),
+    userIdx: index("chat_message_feedback_events_user_idx").on(table.userId),
+    actionCheck: check("chat_message_feedback_events_action_check", sql`${table.action} IN ('put', 'delete')`),
+  }),
+);
+
 export const chatFeedbackAttachments = pgTable(
   "chat_feedback_attachments",
   {
