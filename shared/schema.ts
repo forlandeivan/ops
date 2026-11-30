@@ -2530,6 +2530,8 @@ export const adminChatViewAudit = pgTable(
     workspaceId: varchar("workspace_id"),
     chatOwnerUserId: varchar("chat_owner_user_id"),
     viewerUserId: varchar("viewer_user_id").notNull(),
+    // «view» — открыл карточку сессии, «export» — скачал чат архивом (H-159).
+    action: varchar("action", { length: 16 }).$type<"view" | "export">().notNull().default("view"),
     viewedAt: timestamp("viewed_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
   },
   (table) => ({
