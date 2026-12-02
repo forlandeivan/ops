@@ -12995,6 +12995,12 @@ export const ingestSources = pgTable(
       table.status,
       table.updatedAt,
     ),
+    // 0513: сборщик приёма ищет незавершённые источники удалённых баз знаний — только активные строки.
+    kbScopeActiveIdx: index("ingest_sources_kb_scope_active_idx")
+      .on(table.scopeRefId)
+      .where(
+        sql`${table.scope} = 'kb' AND ${table.scopeRefId} IS NOT NULL AND ${table.status} NOT IN ('ready', 'ready_with_quality_notes', 'failed', 'canceled', 'superseded')`,
+      ),
   }),
 );
 export type IngestSource = typeof ingestSources.$inferSelect;
