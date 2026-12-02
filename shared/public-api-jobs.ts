@@ -91,6 +91,16 @@ const TRANSCRIPTION_STATUS_MAP: Record<string, PublicJobStatus> = {
   cancelled: "cancelled",
   // Истёкшая расшифровка для вызывающего неотличима от неудачной: результата нет и не будет.
   expired: "failed",
+  // Задание читает lifecycle_status журнала исполнения (`ASR_EXECUTION_LIFECYCLE_STATUSES`), а не
+  // только сводный status: без этих строк успешная расшифровка («completed») оставалась «running».
+  accepted: "queued",
+  preparing_media: "queued",
+  media_ready: "queued",
+  dispatching_asr: "running",
+  service_processing: "running",
+  service_completed: "running",
+  finalizing: "running",
+  completed: "succeeded",
 };
 
 /**
