@@ -24,6 +24,16 @@ export const scheduledTaskModes = ["ask", "auto", "bypass"] as const;
 export type ScheduledTaskMode = (typeof scheduledTaskModes)[number];
 export const scheduledTaskNotifyPolicies = ["on_findings", "on_failure", "always", "never"] as const;
 export type ScheduledTaskNotifyPolicy = (typeof scheduledTaskNotifyPolicies)[number];
+/**
+ * Куда пишет запуск (H-180): `same_chat` — первый запуск открывает чат исполнителя, следующие продолжают его
+ * с историей и файлами; `new_chat` — новый чат на каждый запуск. Новые задачи агента создаются с `same_chat`;
+ * у ревизий без поля (сохранены до H-180) — `new_chat`, их поведение не меняется. Сценарию доступен только `new_chat`.
+ */
+export const scheduledTaskChatTargets = ["new_chat", "same_chat"] as const;
+export type ScheduledTaskChatTarget = (typeof scheduledTaskChatTargets)[number];
+export function scheduledTaskChatTarget(definition: { execution: string; chatTarget?: ScheduledTaskChatTarget | null }): ScheduledTaskChatTarget {
+  return definition.execution === "agent" && definition.chatTarget === "same_chat" ? "same_chat" : "new_chat";
+}
 /** Missing policy on existing revisions means on_findings. Human waits are mandatory. */
 export function scheduledTaskNotificationKind(status: string, outcome: string, policy: ScheduledTaskNotifyPolicy = "on_findings"): "scheduled.completed" | "scheduled.failed" | "scheduled.attention" | null {
   if (status === "waiting") return "scheduled.attention";
@@ -41,6 +51,7 @@ const definitionFields = z
     execution: z.enum(["agent", "workflow"]),
     mode: z.enum(scheduledTaskModes).default("ask"),
     notifyPolicy: z.enum(scheduledTaskNotifyPolicies).optional(),
+    chatTarget: z.enum(scheduledTaskChatTargets).optional(),
     timezone: z.string().min(1).max(100),
     schedule: scheduledTaskScheduleSchema,
   })
@@ -48,9 +59,13 @@ const definitionFields = z
 function normalizeDefinition(input: unknown, ctx: z.RefinementCtx) {
   return normalizeLegacyKeys(input, ctx, { assistantId: "agentId" });
 }
-export const scheduledTaskDefinitionSchema = z.preprocess(normalizeDefinition, definitionFields);
+function checkChatTarget(value: { execution: string; chatTarget?: ScheduledTaskChatTarget }, ctx: z.RefinementCtx) {
+  if (value.chatTarget === "same_chat" && value.execution !== "agent")
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["chatTarget"], message: "Один чат на все запуски доступен только агенту" });
+}
+export const scheduledTaskDefinitionSchema = z.preprocess(normalizeDefinition, definitionFields.superRefine(checkChatTarget));
 export const scheduledTaskDefinitionInputSchema = z.preprocess(
-  normalizeDefinition, definitionFields.extend({ schedule: z.unknown() }),
+  normalizeDefinition, definitionFields.extend({ schedule: z.unknown() }).superRefine(checkChatTarget),
 );
 export type ScheduledTaskDefinition = z.infer<
   typeof scheduledTaskDefinitionSchema
