@@ -612,6 +612,140 @@ async function deleteSupersededChunkSets(database: RetentionExecutor, params: De
 }
 
 /**
+ * Запуски сценариев и их шаги: возраст строки ничего не говорит о том, нужна ли она, — ждущий
+ * запуск может простоять долго и читает свои шаги. Поэтому отбор идёт только по запускам в
+ * конечном статусе и по времени их завершения. Шаги обнуляются в `'{}'`, а не в NULL: колонки
+ * входа и выхода у шагов NOT NULL, и читатели ждут объект.
+ */
+const WORKFLOW_RUNS_TABLE = "agent_workflow_runs";
+const WORKFLOW_RUN_STEPS_TABLE = "agent_workflow_run_steps";
+/** Конечные статусы запуска сценария (agentWorkflowRunStatuses монолита). */
+const finishedWorkflowRun = (alias: string) =>
+  sql`${sql.identifier(alias)}.status IN ('success', 'error', 'cancelled')`;
+
+function workflowRunCondition(cutoff: Date, resumeFrom?: string): SQL {
+  return sql`
+    run.finished_at < ${cutoff}
+    AND ${finishedWorkflowRun("run")}${resumeFrom ? sql` AND run.finished_at >= ${resumeFrom}` : sql``}
+  `;
+}
+
+function filledStepColumns(columns: string[]): SQL {
+  return sql.join(
+    columns.map((column) => sql`step.${sql.identifier(column)} <> '{}'::jsonb`),
+    sql` OR `,
+  );
+}
+
+async function countFinishedWorkflowRuns(database: RetentionExecutor, params: CountMatchesParams): Promise<number> {
+  const query = sql`
+    SELECT count(*)::int AS count FROM (
+      SELECT 1 FROM agent_workflow_runs AS run WHERE ${workflowRunCondition(params.cutoff)} LIMIT ${params.cap}
+    ) AS sub
+  `;
+  return firstCount(await database.execute(query));
+}
+
+async function deleteFinishedWorkflowRuns(database: RetentionExecutor, params: DeleteBatchParams): Promise<BatchProgress> {
+  const query = sql`
+    WITH picked AS MATERIALIZED (
+      SELECT run.id AS pk, run.finished_at AS at FROM agent_workflow_runs AS run
+      WHERE ${workflowRunCondition(params.cutoff, params.resumeFrom)}
+      ORDER BY run.finished_at LIMIT ${params.batchSize}
+      FOR UPDATE OF run SKIP LOCKED
+    ), affected_rows AS (
+      DELETE FROM agent_workflow_runs AS run USING picked
+      WHERE run.id = picked.pk AND ${finishedWorkflowRun("run")}
+      RETURNING 1
+    )
+    SELECT (SELECT count(*)::int FROM affected_rows) AS affected, (SELECT max(at)::text FROM picked) AS resume_from
+  `;
+  return batchProgress(await database.execute(query));
+}
+
+async function countFilledWorkflowRunSteps(
+  database: RetentionExecutor,
+  params: CountMatchesParams & { columns: string[] },
+): Promise<number> {
+  const query = sql`
+    SELECT count(*)::int AS count FROM (
+      SELECT 1 FROM agent_workflow_runs AS run
+      JOIN agent_workflow_run_steps AS step ON step.run_id = run.id
+      WHERE ${workflowRunCondition(params.cutoff)} AND (${filledStepColumns(params.columns)})
+      LIMIT ${params.cap}
+    ) AS sub
+  `;
+  return firstCount(await database.execute(query));
+}
+
+async function stripFinishedWorkflowRunSteps(database: RetentionExecutor, params: StripBatchParams): Promise<BatchProgress> {
+  const setList = sql.join(
+    params.columns.map((column) => sql`${sql.identifier(column)} = '{}'::jsonb`),
+    sql`, `,
+  );
+  const query = sql`
+    WITH picked AS MATERIALIZED (
+      SELECT step.id AS pk, run.finished_at AS at
+      FROM agent_workflow_runs AS run
+      JOIN agent_workflow_run_steps AS step ON step.run_id = run.id
+      WHERE ${workflowRunCondition(params.cutoff, params.resumeFrom)} AND (${filledStepColumns(params.columns)})
+      ORDER BY run.finished_at LIMIT ${params.batchSize}
+    ), affected_rows AS (
+      UPDATE agent_workflow_run_steps AS target SET ${setList}
+      FROM picked WHERE target.id = picked.pk
+      RETURNING 1
+    )
+    SELECT (SELECT count(*)::int FROM affected_rows) AS affected, (SELECT max(at)::text FROM picked) AS resume_from
+  `;
+  return batchProgress(await database.execute(query));
+}
+
+/**
+ * Прогоны стадий приёма — состояние конвейера: следующая стадия читает output_ref предыдущей, повтор
+ * документа в «ошибке» или «требует внимания» переоткрывает прежний прогон с чекпойнтом страниц.
+ * Удаляются только закончившиеся прогоны документов, обработка которых закончена окончательно.
+ */
+const INGEST_STAGE_RUNS_TABLE = "ingest_stage_runs";
+
+function finishedIngestStageRunCondition(cutoff: Date, resumeFrom?: string): SQL {
+  return sql`
+    run.finished_at < ${cutoff}
+    AND run.status IN ('succeeded', 'failed', 'canceled')${resumeFrom ? sql` AND run.finished_at >= ${resumeFrom}` : sql``}
+    AND EXISTS (
+      SELECT 1 FROM ingest_sources AS source
+      WHERE source.id = run.source_id
+        AND source.status IN ('ready', 'ready_with_quality_notes', 'canceled', 'superseded')
+    )
+  `;
+}
+
+async function countFinishedIngestStageRuns(database: RetentionExecutor, params: CountMatchesParams): Promise<number> {
+  const query = sql`
+    SELECT count(*)::int AS count FROM (
+      SELECT 1 FROM ingest_stage_runs AS run WHERE ${finishedIngestStageRunCondition(params.cutoff)} LIMIT ${params.cap}
+    ) AS sub
+  `;
+  return firstCount(await database.execute(query));
+}
+
+async function deleteFinishedIngestStageRuns(database: RetentionExecutor, params: DeleteBatchParams): Promise<BatchProgress> {
+  const query = sql`
+    WITH picked AS MATERIALIZED (
+      SELECT run.id AS pk, run.finished_at AS at FROM ingest_stage_runs AS run
+      WHERE ${finishedIngestStageRunCondition(params.cutoff, params.resumeFrom)}
+      ORDER BY run.finished_at LIMIT ${params.batchSize}
+      FOR UPDATE OF run SKIP LOCKED
+    ), affected_rows AS (
+      DELETE FROM ingest_stage_runs AS run USING picked
+      WHERE run.id = picked.pk AND run.status IN ('succeeded', 'failed', 'canceled')
+      RETURNING 1
+    )
+    SELECT (SELECT count(*)::int FROM affected_rows) AS affected, (SELECT max(at)::text FROM picked) AS resume_from
+  `;
+  return batchProgress(await database.execute(query));
+}
+
+/**
  * Боевое хранилище поверх drizzle. Имена таблиц/колонок берутся ТОЛЬКО из реестра
  * в коде, но всё равно квотируются через sql.identifier (никакого пользовательского
  * ввода в идентификаторах).
@@ -632,6 +766,21 @@ export function createPgRetentionStore(
       }
       if (table === CHUNK_SETS_TABLE) {
         return countSupersededChunkSets(database, { table, timeColumn, cutoff, cap });
+      }
+      if (table === WORKFLOW_RUNS_TABLE) {
+        return countFinishedWorkflowRuns(database, { table, timeColumn, cutoff, cap });
+      }
+      if (table === WORKFLOW_RUN_STEPS_TABLE) {
+        return countFilledWorkflowRunSteps(database, {
+          table,
+          timeColumn,
+          cutoff,
+          cap,
+          columns: requireNonNullAny ?? ["input_payload", "output_payload"],
+        });
+      }
+      if (table === INGEST_STAGE_RUNS_TABLE) {
+        return countFinishedIngestStageRuns(database, { table, timeColumn, cutoff, cap });
       }
       if (isCascadeCleanupRoot(table)) {
         return countCascadeSafeRoots(database, {
@@ -678,6 +827,12 @@ export function createPgRetentionStore(
       if (table === CHUNK_SETS_TABLE) {
         return deleteSupersededChunkSets(database, { table, timeColumn, pkColumn, cutoff, batchSize });
       }
+      if (table === WORKFLOW_RUNS_TABLE) {
+        return deleteFinishedWorkflowRuns(database, { table, timeColumn, pkColumn, cutoff, batchSize, resumeFrom });
+      }
+      if (table === INGEST_STAGE_RUNS_TABLE) {
+        return deleteFinishedIngestStageRuns(database, { table, timeColumn, pkColumn, cutoff, batchSize, resumeFrom });
+      }
       if (isCascadeCleanupRoot(table)) {
         return deleteCascadeSafeRoots(database, {
           table,
@@ -707,6 +862,17 @@ export function createPgRetentionStore(
     },
 
     async stripBatch({ table, timeColumn, pkColumn, columns, cutoff, equalsFilter, batchSize, resumeFrom }) {
+      if (table === WORKFLOW_RUN_STEPS_TABLE) {
+        return stripFinishedWorkflowRunSteps(database, {
+          table,
+          timeColumn,
+          pkColumn,
+          columns,
+          cutoff,
+          batchSize,
+          resumeFrom,
+        });
+      }
       const tableId = sql.identifier(table);
       const timeId = sql.identifier(timeColumn);
       const pkId = sql.identifier(pkColumn);

@@ -8921,6 +8921,10 @@ export const agentWorkflowRuns = pgTable(
     debugSessionCreatedIdx: index("agent_workflow_runs_debug_session_created_idx")
       .on(table.debugSessionId, table.createdAt)
       .where(sql`"debug_session_id" IS NOT NULL`),
+    // 0514: отбор уборщика «Завершённые запуски сценариев» и обнуления шагов — по времени завершения.
+    finishedAtIdx: index("agent_workflow_runs_finished_at_idx")
+      .on(table.finishedAt)
+      .where(sql`"finished_at" IS NOT NULL`),
   }),
 );
 
@@ -13229,6 +13233,10 @@ export const ingestStageRuns = pgTable(
     ),
     statusLeaseIdx: index("ingest_stage_runs_status_lease_idx").on(table.status, table.leaseExpiresAt),
     sourceStageIdx: index("ingest_stage_runs_source_stage_idx").on(table.sourceId, table.stage),
+    // 0514: отбор уборщика «Журнал приёма: завершённые стадии» — по времени завершения.
+    finishedAtIdx: index("ingest_stage_runs_finished_at_idx")
+      .on(table.finishedAt)
+      .where(sql`"finished_at" IS NOT NULL`),
   }),
 );
 export type IngestStageRun = typeof ingestStageRuns.$inferSelect;

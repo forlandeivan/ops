@@ -157,8 +157,10 @@ export function operationsOf(task: JanitorTaskDefinition): JanitorOperation[] {
 }
 
 /**
- * PostgreSQL. Все политики по умолчанию выключены; включение и сроки задаёт
- * администратор. Включённая политика чистит по расписанию.
+ * Реестр политик. Политика без `defaultEnabled: true` выключена, пока её не включит администратор;
+ * журналы, которые без уборки растут бессрочно, включены из коробки (сроки — решение владельца
+ * 03.12.2026). Сроки и включение администратор меняет на экране «Политики очистки»; включённая
+ * политика чистит по расписанию.
  */
 export const JANITOR_TASKS: readonly JanitorTaskDefinition[] = [
   // ── LLM ────────────────────────────────────────────────────────────────
@@ -172,6 +174,9 @@ export const JANITOR_TASKS: readonly JanitorTaskDefinition[] = [
     table: "agent_response_execution_steps",
     timeColumn: "started_at",
     strippedColumns: ["input_payload", "output_payload", "diagnostic_info"],
+    defaultEnabled: true,
+    defaultRetentionDays: 30,
+    sensitive: true,
   }),
   task({
     key: "pg.agent_response_executions",
@@ -374,6 +379,20 @@ export const JANITOR_TASKS: readonly JanitorTaskDefinition[] = [
     timeColumn: "created_at",
     defaultRetentionDays: 90,
   }),
+  task({
+    key: "pg.knowledge_base_ask_ai_runs",
+    label: "История «Спросить ИИ» (knowledge_base_ask_ai_runs)",
+    description:
+      "Удаляет записи запросов «Спросить ИИ» к базам знаний — вопрос, найденные фрагменты, цитаты и журнал поиска — старше срока хранения. Без уборки записи уходили только вместе с базой знаний. Ссылки на удалённые записи у проверок достоверности ответов и результатов экспериментов RAG-арены обнуляются.",
+    category: "knowledge",
+    action: "delete_rows",
+    table: "knowledge_base_ask_ai_runs",
+    timeColumn: "created_at",
+    defaultEnabled: true,
+    defaultRetentionDays: 180,
+    defaultBatchSize: 1000,
+    sensitive: true,
+  }),
   // Журнал приёма документов (волна 2 журнала для администратора): история попыток стадий и
   // карантин. Обе таблицы append-only и без уборки росли бы бессрочно; в error_tail лежат
   // машинные хвосты ошибок — поэтому политики чувствительные и включены из коробки.
@@ -407,6 +426,26 @@ export const JANITOR_TASKS: readonly JanitorTaskDefinition[] = [
     intervalMinutes: 60,
     sensitive: true,
     retentionNotLongerThan: "pg.ingest_stage_attempts",
+  }),
+  // Прогоны стадий приёма — состояние конвейера, а не только журнал: следующая стадия читает
+  // output_ref предыдущей, повтор документа в «ошибке» или «требует внимания» переоткрывает прежний
+  // прогон с сохранённым чекпойнтом страниц. Поэтому отбор в ops свой (tasks/pg-retention-task.ts):
+  // удаляются только закончившиеся прогоны документов, обработка которых закончена окончательно
+  // (готов, готов с замечаниями, отменён, заменён). Попытки стадий ссылаются на прогон без FK и
+  // журнал показывает их и без прогона.
+  task({
+    key: "pg.ingest_stage_runs",
+    label: "Журнал приёма: завершённые стадии (ingest_stage_runs)",
+    description:
+      "Удаляет записи о стадиях обработки документов, которые закончились раньше срока хранения, — только у документов, обработка которых завершена: готов, готов с замечаниями, отменён или заменён новой версией. Документы с ошибкой и требующие внимания не затрагиваются, их можно повторить с сохранённого места. Сами документы, их текст и фрагменты не меняются.",
+    category: "knowledge",
+    action: "delete_rows",
+    table: "ingest_stage_runs",
+    timeColumn: "finished_at",
+    defaultEnabled: true,
+    defaultRetentionDays: 30,
+    defaultBatchSize: 2000,
+    sensitive: true,
   }),
   task({
     key: "pg.ingest_stage_stats_day",
@@ -534,6 +573,44 @@ export const JANITOR_TASKS: readonly JanitorTaskDefinition[] = [
     action: "delete_rows",
     table: "agent_workflow_run_events",
     timeColumn: "created_at",
+    defaultEnabled: true,
+    defaultRetentionDays: 90,
+    defaultBatchSize: 5000,
+  }),
+  // Шаги и запуски сценариев (агентские workflow). Без уборки шаги уходили только вместе с чатом,
+  // агентом или пространством: на стенде шаги — крупнейшая таблица журналов. Отбор в ops свой
+  // (tasks/pg-retention-task.ts): трогаются только запуски в конечном статусе (success / error /
+  // cancelled) и только по времени их завершения — ждущий или идущий запуск свои шаги читает.
+  task({
+    key: "pg.agent_workflow_run_steps.payloads",
+    label: "Входы и выходы шагов сценариев",
+    description:
+      "Очищает входные и выходные данные шагов завершённых запусков сценариев (input_payload / output_payload в agent_workflow_run_steps), если запуск закончился раньше срока хранения. Шаги остаются в истории запуска: узел, статус, время и ошибка. Запуски, которые ещё идут или ждут, не затрагиваются.",
+    category: "events",
+    action: "strip_columns",
+    table: "agent_workflow_run_steps",
+    timeColumn: "finished_at",
+    strippedColumns: ["input_payload", "output_payload"],
+    defaultEnabled: true,
+    defaultRetentionDays: 60,
+    defaultBatchSize: 2000,
+    sensitive: true,
+  }),
+  task({
+    key: "pg.agent_workflow_runs",
+    label: "Завершённые запуски сценариев",
+    description:
+      "Удаляет запуски сценариев, закончившиеся (успешно, с ошибкой или отменой) раньше срока хранения. Запуски, которые ещё идут или ждут, не затрагиваются.",
+    category: "events",
+    action: "delete_rows",
+    table: "agent_workflow_runs",
+    timeColumn: "finished_at",
+    defaultEnabled: true,
+    defaultRetentionDays: 365,
+    defaultBatchSize: 200,
+    sensitive: true,
+    cascadeNote:
+      "Каскадно удаляет шаги, события и запросы запуска (формы, контекст, согласования) и записи очереди чата, ждавшие этот запуск; ссылки на запуск у событий триггеров, артефактов профиля агента и очереди чата обнуляются.",
   }),
   task({
     key: "pg.user_action_events",

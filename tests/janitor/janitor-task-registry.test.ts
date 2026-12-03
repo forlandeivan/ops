@@ -102,6 +102,19 @@ describe("janitor task registry", () => {
         "pg.data_protection_events.evidence",
         // Прежние «удалённые» чаты (#224): пользователь считал их удалёнными.
         "pg.chat_sessions",
+        // Журналы, которые без уборки росли бессрочно (решение владельца 03.12.2026): тяжёлые поля
+        // шагов LLM — 30 дней, события сценариев — 90, входы и выходы шагов сценариев — 60,
+        // завершённые запуски сценариев — 365, «Спросить ИИ» — 180, завершённые стадии приёма — 30.
+        "pg.agent_response_execution_steps.payloads",
+        "pg.agent_workflow_run_events",
+        "pg.agent_workflow_run_steps.payloads",
+        "pg.agent_workflow_runs",
+        "pg.knowledge_base_ask_ai_runs",
+        "pg.ingest_stage_runs",
+        // Устройства и сопряжение приложений: включены в реестре раньше, ожидание теста не было обновлено.
+        "pg.device_commands",
+        "pg.device_pairings",
+        "pg.app_pairings",
       ].sort(),
     );
     // примеры нового покрытия — выключены по умолчанию
