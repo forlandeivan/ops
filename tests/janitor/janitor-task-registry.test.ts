@@ -110,6 +110,8 @@ describe("janitor task registry", () => {
         "pg.agent_workflow_run_steps.payloads",
         "pg.agent_workflow_runs",
         "pg.knowledge_base_ask_ai_runs",
+        // Отладочные поля «Спросить ИИ» (находка DevOps 04.12.2026: 135 ГБ на 164 тыс. строк) — 30 дней.
+        "pg.knowledge_base_ask_ai_runs.debug",
         "pg.ingest_stage_runs",
         // Устройства и сопряжение приложений: включены в реестре раньше, ожидание теста не было обновлено.
         "pg.device_commands",
