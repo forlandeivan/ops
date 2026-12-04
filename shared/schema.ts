@@ -886,8 +886,9 @@ export const adminAnalyticsWorkspaceActivityDay = pgTable(
       table.installationType,
       table.day,
     ),
-    // 0260: FK-индекс под каскад удаления пространства (workspace_id; в PK он 2-й после day).
-    workspaceIdx: index("admin_analytics_workspace_activity_day_workspace_id_idx").on(table.workspaceId),
+    // 0517: (workspace_id, day) — под max(day) по пространству («Неактивные пространства») и под каскад
+    // удаления пространства (в PK workspace_id 2-й после day). Заменил одиночный индекс 0260.
+    workspaceDayIdx: index("admin_analytics_workspace_activity_day_workspace_idx").on(table.workspaceId, table.day),
   }),
 );
 
