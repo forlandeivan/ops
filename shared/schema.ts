@@ -249,9 +249,118 @@ export const users = pgTable("users", {
   // Когда отправлено предупреждение о блокировке за неактивность (0506). Новое предупреждение уходит,
   // только если после прошлого человек снова был активен.
   inactivityWarnedAt: timestamp("inactivity_warned_at", { withTimezone: true }),
+  // Облако (0515): сеансы, выпущенные раньше отметки, недействительны — команда кабинета users.revoke_sessions.
+  sessionsRevokedAt: timestamp("sessions_revoked_at", { withTimezone: true }),
 }, (table) => ({
   createdAtIdx: index("users_created_at_idx").on(table.createdAt),
 }));
+
+/**
+ * Облако (0515): учётка Уники ↔ человек личного кабинета (`sub` из id_token). Связь только по `sub`, никогда
+ * по почте. Один `sub` — одна учётка; у учётки не больше одной связи с провайдером.
+ */
+export const userExternalIdentities = pgTable(
+  "user_external_identities",
+  {
+    provider: varchar("provider", { length: 64 }).notNull(),
+    subject: varchar("subject", { length: 255 }).notNull(),
+    userId: varchar("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
+    lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+  },
+  (table) => ({
+    pk: primaryKey({ name: "user_external_identities_pk", columns: [table.provider, table.subject] }),
+    providerUserUnique: uniqueIndex("user_external_identities_provider_user_uq").on(table.provider, table.userId),
+    userIdx: index("user_external_identities_user_idx").on(table.userId),
+  }),
+);
+
+/**
+ * Облако (0516): одноразовые ссылки аварийного входа администратора платформы, когда личный кабинет лежит.
+ * Выпускает только команда на сервере (`npm run cloud:emergency-login`), срок — 10 минут, в базе — SHA-256
+ * токена. Строка — запись журнала: кто и зачем выпустил, когда и откуда ссылкой вошли.
+ */
+export const emergencyLoginLinks = pgTable(
+  "emergency_login_links",
+  {
+    id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+    userId: varchar("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull(),
+    issuedBy: varchar("issued_by", { length: 255 }).notNull(),
+    reason: text("reason"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    consumedIp: varchar("consumed_ip", { length: 64 }),
+    consumedUserAgent: text("consumed_user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    tokenHashUnique: uniqueIndex("emergency_login_links_token_hash_uq").on(table.tokenHash),
+    userIdx: index("emergency_login_links_user_idx").on(table.userId),
+  }),
+);
+
+export type EmergencyLoginLink = typeof emergencyLoginLinks.$inferSelect;
+export type UserExternalIdentity = typeof userExternalIdentities.$inferSelect;
+
+export const externalAggregateTypes = ["workspace", "user"] as const;
+export type ExternalAggregateType = (typeof externalAggregateTypes)[number];
+
+/**
+ * Облако (0515): ревизии агрегатов кабинета — пространство по external_ref, человек по `sub`. Команда со старой
+ * ревизией отвергается. pending_state — запомненное для ещё неизвестного `sub`; учётка создаётся уже с ним.
+ */
+export const externalAggregates = pgTable(
+  "external_aggregates",
+  {
+    aggregateType: varchar("aggregate_type", { length: 16 }).$type<ExternalAggregateType>().notNull(),
+    aggregateKey: varchar("aggregate_key", { length: 255 }).notNull(),
+    revision: bigint("revision", { mode: "number" }).notNull(),
+    pendingState: jsonb("pending_state").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    pk: primaryKey({ name: "external_aggregates_pk", columns: [table.aggregateType, table.aggregateKey] }),
+    typeCheck: check("external_aggregates_type_check", sql`${table.aggregateType} IN ('workspace', 'user')`),
+    revisionCheck: check("external_aggregates_revision_check", sql`${table.revision} > 0`),
+  }),
+);
+
+export const externalCommandStatuses = ["applied", "rejected"] as const;
+export type ExternalCommandStatus = (typeof externalCommandStatuses)[number];
+
+/**
+ * Облако (0515): журнал команд кабинета — ответ на повтор того же command_id, окончательные отказы,
+ * `GET /api/internal/cloud/commands/:id`. Без внешних ключей: журнал переживает пространство и учётку.
+ */
+export const externalCommands = pgTable(
+  "external_commands",
+  {
+    commandId: uuid("command_id").primaryKey(),
+    kind: varchar("kind", { length: 64 }).notNull(),
+    aggregateType: varchar("aggregate_type", { length: 16 }).$type<ExternalAggregateType>().notNull(),
+    aggregateKey: varchar("aggregate_key", { length: 255 }).notNull(),
+    revision: bigint("revision", { mode: "number" }).notNull(),
+    bodyHash: varchar("body_hash", { length: 64 }).notNull(),
+    status: varchar("status", { length: 16 }).$type<ExternalCommandStatus>().notNull(),
+    httpStatus: integer("http_status").notNull(),
+    result: jsonb("result"),
+    error: jsonb("error"),
+    initiatorSub: varchar("initiator_sub", { length: 255 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    aggregateIdx: index("external_commands_aggregate_idx").on(table.aggregateType, table.aggregateKey, table.revision),
+    createdIdx: index("external_commands_created_idx").on(table.createdAt),
+    statusCheck: check("external_commands_status_check", sql`${table.status} IN ('applied', 'rejected')`),
+    aggregateTypeCheck: check("external_commands_aggregate_type_check", sql`${table.aggregateType} IN ('workspace', 'user')`),
+  }),
+);
+export type ExternalCommand = typeof externalCommands.$inferSelect;
 
 export const docsArticleProgress = pgTable(
   "docs_article_progress",
@@ -554,10 +663,13 @@ export const workspaces = pgTable("workspaces", {
   // Без внешнего ключа: отметка переживает удаление учётной записи того, кто менял состояние.
   lifecycleChangedBy: varchar("lifecycle_changed_by"),
   purgeAfter: timestamp("purge_after"),
+  // Облако (0515): `cloud_workspace.id` личного кабинета. Команды кабинета действуют только на такие пространства.
+  externalRef: varchar("external_ref", { length: 255 }),
   createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
   updatedAt: timestamp("updated_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
 }, (table) => ({
     createdAtIdx: index("workspaces_created_at_idx").on(table.createdAt),
+    externalRefUnique: uniqueIndex("workspaces_external_ref_uq").on(table.externalRef).where(sql`"external_ref" IS NOT NULL`),
   // 0458: уборщик и админский список выбирают немногие неактивные пространства, не читая всю таблицу.
   lifecycleIdx: index("workspaces_lifecycle_idx")
     .on(table.lifecycleStatus, table.purgeAfter)
@@ -3682,7 +3794,8 @@ export function canEmbeddingProviderOmitModel(
   return resolveEmbeddingProviderAdapterKind(input) === "legacy_unica" || isAitunnelProviderType(input.providerType);
 }
 
-export const authProviderTypes = ["yandex"] as const;
+/** `unica-account` — личный кабинет облака (OIDC, server/cloud/account-login.ts); адрес — только `UNICA_ACCOUNT_URL`. */
+export const authProviderTypes = ["yandex", "unica-account"] as const;
 export type AuthProviderType = (typeof authProviderTypes)[number];
 
 export const embeddingRequestConfigSchema = z
@@ -8447,10 +8560,18 @@ export const workspaceCreditAccounts = pgTable("workspace_credit_accounts", {
     .primaryKey()
     .references(() => workspaces.id, { onDelete: "cascade" }),
   currentBalance: bigint("current_balance", { mode: "number" }).notNull().default(0),
+  // Облако (0515): оплаченный остаток — переведённые кабинетом рубли в копейках. Меняют только external_topup,
+  // external_withdraw и оплаченная часть списания; не разность «баланс минус бонусы». В коробке всегда 0.
+  paidBalance: bigint("paid_balance", { mode: "number" }).notNull().default(0),
   nextTopUpAt: timestamp("next_top_up_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
-});
+}, (table) => ({
+  paidBalanceCheck: check(
+    "workspace_credit_accounts_paid_balance_check",
+    sql`${table.paidBalance} >= 0 AND (${table.paidBalance} = 0 OR ${table.paidBalance} <= ${table.currentBalance})`,
+  ),
+}));
 
 export const workspaceCreditLedger = pgTable(
   "workspace_credit_ledger",
@@ -8505,8 +8626,13 @@ export const workspaceCreditGrants = pgTable(
     closedAt: timestamp("closed_at", { withTimezone: true }),
     closedReason: varchar("closed_reason", { length: 16 }).$type<WorkspaceCreditGrantCloseReason>(),
     closedByUserId: varchar("closed_by_user_id"),
+    // Облако (0515): id пакета в личном кабинете — повтор команды не создаёт второй пакет.
+    externalRef: varchar("external_ref", { length: 255 }),
   },
   (table) => ({
+    externalRefUnique: uniqueIndex("workspace_credit_grants_external_ref_uq")
+      .on(table.workspaceId, table.externalRef)
+      .where(sql`"external_ref" IS NOT NULL`),
     openIdx: index("workspace_credit_grants_open_idx").on(table.workspaceId, table.expiresAt).where(sql`"closed_at" IS NULL`),
     expiryIdx: index("workspace_credit_grants_expiry_idx").on(table.expiresAt).where(sql`"closed_at" IS NULL`),
     amountCheck: check(
