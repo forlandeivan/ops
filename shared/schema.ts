@@ -10848,6 +10848,26 @@ export const featureAccessAuditLog = pgTable(
   }),
 );
 
+/**
+ * Раскатка функции на долю рабочих пространств: одна строка на функцию. Пространство получает `value`, если его корзина
+ * `uint32_be(sha256(salt + ":" + workspace_id)[0..4]) mod 10000` меньше `percent_bp`; при `population = 'active'` —
+ * только активное за `active_window_days`. `kill_switch` выключает функцию у всех, перекрывая и правила.
+ */
+export const featureAccessRollouts = pgTable("feature_access_rollouts", {
+  featureKey: varchar("feature_key", { length: 128 }).$type<PlatformFeatureKey>().primaryKey(),
+  percentBp: integer("percent_bp").notNull().default(0),
+  population: varchar("population", { length: 16 }).$type<"all" | "active">().notNull().default("active"),
+  activeWindowDays: integer("active_window_days").notNull().default(30),
+  salt: varchar("salt", { length: 255 }).notNull(),
+  value: jsonb("value").$type<PlatformFeatureAccessRuleValue>().notNull().default(sql`'true'::jsonb`),
+  killSwitch: boolean("kill_switch").notNull().default(false),
+  isActive: boolean("is_active").notNull().default(true),
+  updatedByUserId: varchar("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => ({
+  updatedByIdx: index("feature_access_rollouts_updated_by_idx").on(table.updatedByUserId),
+}));
+
 export type FeatureAccessGroup = typeof featureAccessGroups.$inferSelect;
 export type FeatureAccessGroupInsert = typeof featureAccessGroups.$inferInsert;
 export type FeatureAccessGroupMember = typeof featureAccessGroupMembers.$inferSelect;
@@ -10856,6 +10876,8 @@ export type FeatureAccessRule = typeof featureAccessRules.$inferSelect;
 export type FeatureAccessRuleInsert = typeof featureAccessRules.$inferInsert;
 export type FeatureAccessAuditLog = typeof featureAccessAuditLog.$inferSelect;
 export type FeatureAccessAuditLogInsert = typeof featureAccessAuditLog.$inferInsert;
+export type FeatureAccessRollout = typeof featureAccessRollouts.$inferSelect;
+export type FeatureAccessRolloutInsert = typeof featureAccessRollouts.$inferInsert;
 
 export const packageInstallLogs = pgTable(
   "package_install_logs",
