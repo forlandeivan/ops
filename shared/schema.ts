@@ -446,7 +446,9 @@ const workspacePlanEnum = pgEnum("workspace_plan", workspacePlans);
 
 // WEB — платные обращения агента к интернету (web.search, web.fetch) с ценой «за запрос»; в выбор моделей не попадают.
 // IMAGE — модели генерации изображений: цена за картинку (REQUESTS); карточку ведёт раздел «Провайдеры изображений».
-export const modelTypes = ["LLM", "EMBEDDINGS", "ASR", "WEB", "IMAGE"] as const;
+// RERANK — модели-реранкеры (кросс-энкодеры) поиска по базам знаний: цена за входные токены (TOKENS_1M);
+// модели ведёт раздел «Провайдеры реранка», выбираются только в профиле поиска.
+export const modelTypes = ["LLM", "EMBEDDINGS", "ASR", "WEB", "IMAGE", "RERANK"] as const;
 export type ModelType = (typeof modelTypes)[number];
 const modelTypeEnum = pgEnum("model_type", modelTypes);
 
@@ -1572,10 +1574,10 @@ export const searchProfiles = pgTable(
     }),
     queryRewritePrompt: text("query_rewrite_prompt"),
     rerankEnabled: boolean("rerank_enabled").notNull().default(false),
-    rerankProviderId: varchar("rerank_provider_id").references(() => llmProviders.id, { onDelete: "set null" }),
+    // Реранкер (кросс-энкодер) из раздела «Провайдеры реранка»; модель — ключ модели этого провайдера (0515).
+    rerankProviderId: varchar("rerank_provider_id").references(() => rerankProviders.id, { onDelete: "set null" }),
     rerankModel: text("rerank_model"),
-    rerankPrompt: text("rerank_prompt"),
-    rerankCandidateCount: integer("rerank_candidate_count").notNull().default(12),
+    rerankCandidateCount: integer("rerank_candidate_count").notNull().default(40),
     // Выбор баз знаний под вопрос («RAG перед RAG», docs/system-knowledge-catalog-routing-strategy-2026-09.md §5.3):
     // единственный переключатель и потолки стадии kb_routing; число тематических центров портрета читает
     // сборщик портретов. Значения по умолчанию — рабочие для инсталляции.
@@ -4480,6 +4482,36 @@ export const imageGenerationModels = pgTable(
   }),
 );
 
+export const rerankProviderAuthModes = ["none", "bearer"] as const;
+export type RerankProviderAuthMode = (typeof rerankProviderAuthModes)[number];
+
+/**
+ * Сервис реранка (формат vLLM / Jina / Cohere: POST `rerankUrl` с `{model, query, documents, top_n}` →
+ * `results[{index, relevance_score}]`). Системный провайдер заводит платформа от шлюза эмбеддингов (0515),
+ * его модели ведутся по каталогу шлюза. Модели провайдера — `availableModels`, цена и учёт — карточки RERANK
+ * в общем каталоге «Модели». Реранкер выбирается только в профиле поиска, доступность по пространствам не нужна.
+ */
+export const rerankProviders = pgTable("rerank_providers", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()::text`),
+  name: text("name").notNull(),
+  rerankUrl: text("rerank_url").notNull(),
+  discoveryUrl: text("discovery_url"),
+  authMode: text("auth_mode").$type<RerankProviderAuthMode>().notNull().default("bearer"),
+  apiKeyEncrypted: text("api_key_encrypted"),
+  requestHeaders: jsonb("request_headers").$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
+  timeoutMs: integer("timeout_ms").notNull().default(5000),
+  allowSelfSignedCertificate: boolean("allow_self_signed_certificate").notNull().default(false),
+  // «Защита данных»: проверять ли тексты, уходящие провайдеру (вопрос и фрагменты баз знаний).
+  inspectRequests: boolean("inspect_requests").notNull().default(true),
+  availableModels: jsonb("available_models").$type<LlmModelOption[]>().notNull().default(sql`'[]'::jsonb`),
+  isActive: boolean("is_active").notNull().default(true),
+  isSystem: boolean("is_system").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
+export type RerankProviderRecord = typeof rerankProviders.$inferSelect;
+
 export type ImageGenerationProviderRecord = typeof imageGenerationProviders.$inferSelect;
 export type ImageGenerationModelRecord = typeof imageGenerationModels.$inferSelect;
 
@@ -4748,11 +4780,6 @@ export const agents = pgTable(
     ragBm25Threshold: doublePrecision("rag_bm25_threshold"),
     ragVectorThreshold: doublePrecision("rag_vector_threshold"),
     ragRrfK: integer("rag_rrf_k"),
-    ragRerankEnabled: boolean("rag_rerank_enabled").default(false),
-    ragRerankProviderId: varchar("rag_rerank_provider_id").references(() => llmProviders.id, { onDelete: "set null" }),
-    ragRerankModel: text("rag_rerank_model"),
-    ragRerankPrompt: text("rag_rerank_prompt"),
-    ragRerankCandidateCount: integer("rag_rerank_candidate_count"),
     ragEmbeddingMode: text("rag_embedding_mode").$type<AgentEmbeddingMode>().notNull().default("global"),
     ragEmbeddingProviderId: varchar("rag_embedding_provider_id").references(() => embeddingProviders.id, {
       onDelete: "set null",

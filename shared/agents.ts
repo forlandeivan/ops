@@ -262,11 +262,6 @@ const ragConfigInputSchema = z.object({
   bm25Threshold: z.number().min(0).max(1).nullable().optional(),
   vectorThreshold: z.number().min(0).max(1).nullable().optional(),
   rrfK: z.number().int().min(1).max(500).nullable().optional(),
-  rerankEnabled: z.boolean().nullable().optional(),
-  rerankProviderId: optionalString(255),
-  rerankModel: optionalString(255),
-  rerankPrompt: optionalText(PROMPT_TEXT_MAX),
-  rerankCandidateCount: z.number().int().min(1).max(50).nullable().optional(),
   embeddingProviderId: optionalString(255),
   embeddingModel: optionalString(255),
   llmTemperature: z.number().min(0).max(2).nullable().optional(),
@@ -764,11 +759,6 @@ export type AgentRagConfig = {
   bm25Threshold: number | null;
   vectorThreshold: number | null;
   rrfK: number | null;
-  rerankEnabled: boolean | null;
-  rerankProviderId: string | null;
-  rerankModel: string | null;
-  rerankPrompt: string | null;
-  rerankCandidateCount: number | null;
   embeddingProviderId: string | null;
   embeddingModel: string | null;
   llmTemperature: number | null;
