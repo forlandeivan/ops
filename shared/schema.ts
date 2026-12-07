@@ -2503,7 +2503,12 @@ export const knowledgeDeleteJobs = pgTable(
 export type KnowledgeDeleteJob = typeof knowledgeDeleteJobs.$inferSelect;
 export type KnowledgeDeleteJobInsert = typeof knowledgeDeleteJobs.$inferInsert;
 
-export const knowledgeBaseTransferJobTypes = ["export_base", "import_base"] as const;
+export const knowledgeBaseTransferJobTypes = [
+  "export_base",
+  "import_base",
+  "update_base_preview",
+  "update_base_apply",
+] as const;
 export type KnowledgeBaseTransferJobTypeRow = (typeof knowledgeBaseTransferJobTypes)[number];
 
 export const knowledgeBaseTransferJobStatuses = [
@@ -2581,6 +2586,15 @@ export const knowledgeBaseTransferJobs = pgTable(
     activeExportUniqueIdx: uniqueIndex("knowledge_base_transfer_jobs_active_export_idx")
       .on(table.workspaceId, table.baseId)
       .where(sql`job_type = 'export_base' AND status IN ('pending', 'processing')`),
+    // Одно активное «Обновить из архива» на базу (предпросмотр или применение): два обновления
+    // одной базы не должны сравнивать и писать её одновременно.
+    activeUpdateUniqueIdx: uniqueIndex("knowledge_base_transfer_jobs_active_update_idx")
+      .on(table.workspaceId, table.baseId)
+      .where(sql`job_type IN ('update_base_preview', 'update_base_apply') AND status IN ('pending', 'processing')`),
+    // Уборка архивов обновлений по сроку: только строки, у которых архив ещё лежит.
+    updateSourceExpiryIdx: index("knowledge_base_transfer_jobs_update_source_expiry_idx")
+      .on(table.finishedAt)
+      .where(sql`job_type IN ('update_base_preview', 'update_base_apply') AND source_object_key IS NOT NULL`),
   }),
 );
 export type KnowledgeBaseTransferJobRow = typeof knowledgeBaseTransferJobs.$inferSelect;
@@ -3187,6 +3201,12 @@ export const knowledgeDocumentVersions = pgTable(
     contentText: text("content_text").notNull().default(""),
     hash: text("hash"),
     wordCount: integer("word_count").notNull().default(0),
+    /**
+     * Отпечаток содержимого архива (`contentSha256` записи documents.ndjson), из которого создана версия:
+     * пишут импорт и «Обновить из архива». По нему обновление узнаёт неизменённый документ, не читая
+     * содержимое версии; версия, созданная правкой в Унике, — NULL.
+     */
+    archiveContentSha256: text("archive_content_sha256"),
     createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
   },
   (table) => ({
@@ -3194,6 +3214,9 @@ export const knowledgeDocumentVersions = pgTable(
     documentVersionUnique: uniqueIndex(
       "knowledge_document_versions_document_version_idx",
     ).on(table.documentId, table.versionNo),
+    archiveContentShaIdx: index("knowledge_document_versions_archive_sha_idx")
+      .on(table.documentId)
+      .where(sql`${table.archiveContentSha256} IS NOT NULL`),
   }),
 );
 
