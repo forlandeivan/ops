@@ -5571,6 +5571,16 @@ export type ChatMessageGroundingMetadata = {
  */
 export type RetrievalDegradation = "vector_unavailable" | "lexical_unavailable";
 
+export type ChatMessageBuildSuggestion = {
+  suggestionId: string;
+  buildId: string;
+  name: string;
+  description: string | null;
+  icon: string | null;
+  iconColor: string | null;
+  status: "shown" | "installed" | "dismissed";
+};
+
 export type ChatMessageMetadata = {
   /**
    * Итог асинхронной проверки достоверности (docs/rag-answer-quality-metrics-strategy-2026-09.md):
@@ -5579,6 +5589,11 @@ export type ChatMessageMetadata = {
    * Лежит рядом с `grounding`, а не внутри: гейт честности может быть выключен, и `grounding` тогда пуст.
    */
   quality?: ChatMessageAnswerQuality;
+  /**
+   * Рекомендация сборки с витрины под ответом агента (функция «Рекомендации агента»): зеркало строки
+   * `build_suggestions`, дописывается фоновым шагом после ответа; `status` меняет решение человека.
+   */
+  buildSuggestion?: ChatMessageBuildSuggestion;
   /** Идентификатор прогона RAG, породившего ответ, — связь сообщения с журналом и проверкой. */
   askAiRunId?: string;
   transcriptId?: string;
@@ -10249,6 +10264,50 @@ export const installedBuildUpdateEvents = pgTable(
 
 export type InstalledBuildUpdateEvent = typeof installedBuildUpdateEvents.$inferSelect;
 export type InstalledBuildUpdateEventInsert = typeof installedBuildUpdateEvents.$inferInsert;
+
+/**
+ * Рекомендации сборок с витрины под ответом агента (функция «Рекомендации агента»): строка на показ карточки и её
+ * исход. Лимиты показа (одна на чат, три в неделю на человека), отказ человека от сборки навсегда и снятие сборки,
+ * которую чаще отклоняют, чем ставят, считаются по этой таблице. Удаляется вместе с чатом, сборкой и пространством.
+ */
+export const buildSuggestionStatuses = ["shown", "installed", "dismissed"] as const;
+export type BuildSuggestionStatus = (typeof buildSuggestionStatuses)[number];
+
+export const buildSuggestions = pgTable(
+  "build_suggestions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    workspaceId: varchar("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: varchar("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    buildId: varchar("build_id", { length: 255 })
+      .notNull()
+      .references(() => builds.id, { onDelete: "cascade" }),
+    chatId: varchar("chat_id")
+      .notNull()
+      .references(() => chatSessions.id, { onDelete: "cascade" }),
+    messageId: varchar("message_id")
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: "cascade" }),
+    status: varchar("status", { length: 16 }).$type<BuildSuggestionStatus>().notNull().default("shown"),
+    createdAt: timestamp("created_at").default(sql`CURRENT_TIMESTAMP`).notNull(),
+    decidedAt: timestamp("decided_at"),
+  },
+  (table) => ({
+    userCreatedIdx: index("build_suggestions_user_created_idx").on(table.userId, table.createdAt),
+    buildStatusIdx: index("build_suggestions_build_status_idx").on(table.buildId, table.status),
+    // Одна карточка на чат: два ответа подряд не дадут вторую.
+    chatUnique: uniqueIndex("build_suggestions_chat_unique").on(table.chatId),
+    messageUnique: uniqueIndex("build_suggestions_message_unique").on(table.messageId),
+    workspaceIdx: index("build_suggestions_workspace_idx").on(table.workspaceId),
+    statusCheck: check("build_suggestions_status_check", sql`${table.status} IN ('shown', 'installed', 'dismissed')`),
+  }),
+);
+
+export type BuildSuggestion = typeof buildSuggestions.$inferSelect;
 
 export const workspaceConnections = pgTable(
   "workspace_connections",
