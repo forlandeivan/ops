@@ -6,6 +6,7 @@ import {
   DEFAULT_KB_INDEXING_WORKER_CONCURRENCY,
   DEFAULT_KNOWLEDGE_BASE_INDEXING_POLICY,
   DEFAULT_QDRANT_UPSERT_MAX_BYTES,
+  MAX_KB_INDEXING_WORKER_CONCURRENCY,
   MAX_CHUNK_SIZE,
   MIN_CHUNK_SIZE,
   collectionSchemaFieldSchema,
@@ -23,7 +24,11 @@ export const indexingProfileBaseSchema = z.object({
     .min(MIN_CHUNK_SIZE, `Размер чанка должен быть не меньше ${MIN_CHUNK_SIZE}`)
     .max(MAX_CHUNK_SIZE, `Размер чанка должен быть не больше ${MAX_CHUNK_SIZE}`),
   chunkOverlap: z.number().int().min(0, "chunkOverlap должно быть >= 0"),
-  workerConcurrency: z.number().int().min(1, "Количество параллельных задач должно быть больше 0"),
+  workerConcurrency: z
+    .number()
+    .int()
+    .min(1, "Количество параллельных задач должно быть больше 0")
+    .max(MAX_KB_INDEXING_WORKER_CONCURRENCY, `Количество параллельных задач — не больше ${MAX_KB_INDEXING_WORKER_CONCURRENCY}`),
   workspaceSharePercent: z
     .number()
     .int()
