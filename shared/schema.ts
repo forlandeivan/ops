@@ -8007,8 +8007,14 @@ export const agentChatThreads = pgTable(
     // карточки: по ним поле ввода режима «Агент» показывает заполнение контекста. NULL — неизвестно / окно не задано.
     contextTokens: integer("context_tokens"),
     contextBudgetTokens: integer("context_budget_tokens"),
-    // Человек нажал «Сжать контекст»: следующий ход агента перескажет раннюю часть переписки; конец хода снимает.
+    // Отметка прежнего «Сжать контекст перед следующим ответом» (0472). С 09.12.2026 не используется: колонку обнуляет
+    // только агент прежней версии во время смешанной выкатки. Удалить миграцией в следующем релизе.
     compactRequestedAt: timestamp("compact_requested_at", { withTimezone: true }),
+    // «Сжать контекст» сразу (план 09.12.2026, миграция 0522): идёт сжатие по кнопке — отправка агенту в чате
+    // заблокирована; последнее сжатие не получилось; вытесненная часть разговора ждёт следующего хода (файл истории).
+    compactingStartedAt: timestamp("compacting_started_at", { withTimezone: true }),
+    compactFailedAt: timestamp("compact_failed_at", { withTimezone: true }),
+    pendingHistory: text("pending_history"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).default(sql`now()`).notNull(),
   },
   (table) => ({
