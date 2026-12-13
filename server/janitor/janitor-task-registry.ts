@@ -163,6 +163,43 @@ export function operationsOf(task: JanitorTaskDefinition): JanitorOperation[] {
  * политика чистит по расписанию.
  */
 export const JANITOR_TASKS: readonly JanitorTaskDefinition[] = [
+  task({
+    key: "pg.generation_pulse_minutes",
+    label: "Минутная статистика генераций",
+    description: "Удаляет минутные итоги после записи часовых свёрток.",
+    category: "llm",
+    action: "delete_rows",
+    table: "generation_pulse_minutes",
+    timeColumn: "period",
+    defaultEnabled: true,
+    defaultRetentionDays: 14,
+  }),
+  task({
+    key: "pg.generation_pulse_hours",
+    label: "Часовая статистика генераций",
+    description: "Удаляет часовые итоги генераций старше срока хранения.",
+    category: "llm",
+    action: "delete_rows",
+    table: "generation_pulse_hours",
+    timeColumn: "period",
+    defaultEnabled: true,
+    defaultRetentionDays: 365,
+  }),
+  task({
+    key: "pg.generation_pulse_batches",
+    label: "Подтверждения записи статистики",
+    description: "Удаляет ключи уже записанных пакетов статистики.",
+    category: "llm",
+    action: "delete_rows",
+    table: "generation_pulse_batches",
+    extraOperations: [{
+      table: "generation_pulse_image_queue", timeColumn: "published_at", pkColumn: "id",
+      action: "delete_rows", strippedColumns: [], equalsFilter: null,
+    }],
+    timeColumn: "period",
+    defaultEnabled: true,
+    defaultRetentionDays: 14,
+  }),
   // ── LLM ────────────────────────────────────────────────────────────────
   task({
     key: "pg.agent_response_execution_steps.payloads",

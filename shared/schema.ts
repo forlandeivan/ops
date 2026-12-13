@@ -7546,11 +7546,61 @@ export type AgentWebRequestRecord = typeof agentWebRequests.$inferSelect;
  * Журнал генераций изображений агентом: что попросили, какой моделью, сколько картинок вышло и сколько
  * списано. Списание идемпотентно по `image:<id>` строки.
  */
+function generationPulseColumns() {
+  return {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    period: timestamp("period", { withTimezone: true }).notNull(),
+    model: text("model").notNull(),
+    kind: text("kind").$type<"text" | "image">().notNull(),
+    requests: bigint("requests", { mode: "number" }).notNull(),
+    errors: bigint("errors", { mode: "number" }).notNull(),
+    timeouts: bigint("timeouts", { mode: "number" }).notNull(),
+    refusals: bigint("refusals", { mode: "number" }).notNull(),
+    buckets: bigint("buckets", { mode: "number" }).array().notNull(),
+    tokens: bigint("tokens", { mode: "number" }).notNull(),
+    decodeTokens: bigint("decode_tokens", { mode: "number" }).notNull(),
+    decodeSeconds: doublePrecision("decode_seconds").notNull(),
+    durationMs: bigint("duration_ms", { mode: "number" }).notNull(),
+    peak: integer("peak").notNull(),
+  };
+}
+
+export const generationPulseMinutes = pgTable("generation_pulse_minutes", {
+  ...generationPulseColumns(),
+  activity: jsonb("activity").$type<Record<string, number>>().notNull(),
+}, (t) => [
+  uniqueIndex("generation_pulse_minutes_period_uq").on(t.period, t.model, t.kind),
+]);
+
+export const generationPulseHours = pgTable("generation_pulse_hours", generationPulseColumns(), (t) => [
+  uniqueIndex("generation_pulse_hours_period_uq").on(t.period, t.model, t.kind),
+]);
+
+export const generationPulseBatches = pgTable("generation_pulse_batches", {
+  id: uuid("id").primaryKey(),
+  period: timestamp("period", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("generation_pulse_batches_period_idx").on(t.period)]);
+
+// Independent delivery receipt. Its lifetime must not follow the chat or workspace.
+export const generationPulseImageQueue = pgTable("generation_pulse_image_queue", {
+  id: uuid("id").primaryKey(),
+  model: text("model").notNull(),
+  outcome: text("outcome").notNull(),
+  durationMs: integer("duration_ms"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  dueAt: timestamp("due_at", { withTimezone: true }),
+  publishedAt: timestamp("published_at", { withTimezone: true }),
+  interruptedAt: timestamp("interrupted_at", { withTimezone: true }),
+}, (t) => [
+  index("generation_pulse_image_queue_due_idx").on(t.dueAt).where(sql`${t.dueAt} IS NOT NULL`),
+  index("generation_pulse_image_queue_published_idx").on(t.publishedAt),
+]);
+
 export const agentImageGenerations = pgTable(
   "agent_image_generations",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    workspaceId: varchar("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    workspaceId: varchar("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
     userId: varchar("user_id").references(() => users.id, { onDelete: "set null" }),
     chatId: varchar("chat_id").references(() => chatSessions.id, { onDelete: "cascade" }),
     runId: varchar("run_id"),
@@ -7575,6 +7625,7 @@ export const agentImageGenerations = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
   },
   (table) => ({
+    workspaceCheck: check("agent_image_generations_workspace_ck", sql`${table.workspaceId} IS NOT NULL OR ${table.kind} = 'probe'`),
     workspaceIdx: index("agent_image_generations_workspace_idx").on(table.workspaceId, table.createdAt),
     chatIdx: index("agent_image_generations_chat_idx").on(table.chatId, table.createdAt),
     runIdx: index("agent_image_generations_run_idx").on(table.runId),
