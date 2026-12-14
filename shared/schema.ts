@@ -7842,6 +7842,7 @@ export const agentSessionStatuses = [
   "running",
   "waiting_model",
   "waiting_tool",
+  "waiting_transcription",
   "waiting_user",
   "stopping",
   "finished",
@@ -7875,6 +7876,7 @@ export const agentSessions = pgTable(
     claimsWithoutProgress: integer("claims_without_progress").notNull().default(0),
     waitingOperationId: uuid("waiting_operation_id"),
     resumeAfter: timestamp("resume_after", { withTimezone: true }),
+    waitingAsrExecutionId: uuid("waiting_asr_execution_id"),
     modelWaitSince: timestamp("model_wait_since", { withTimezone: true }),
     usage: jsonb("usage").$type<Record<string, number>>().notNull().default(sql`'{}'::jsonb`),
     result: jsonb("result").$type<Record<string, unknown>>(),
@@ -7895,6 +7897,9 @@ export const agentSessions = pgTable(
     workspaceIdx: index("agent_sessions_workspace_idx").on(table.workspaceId),
     chatIdx: index("agent_sessions_chat_idx").on(table.chatId),
     actorIdx: index("agent_sessions_actor_idx").on(table.actorUserId),
+    transcriptionWaitIdx: index("agent_sessions_transcription_wait_idx")
+      .on(table.waitingAsrExecutionId)
+      .where(sql`${table.status} = 'waiting_transcription'`),
     claimableIdx: index("agent_sessions_claimable_idx")
       .on(table.status, table.leaseExpiresAt, table.resumeAfter)
       .where(sql`${table.status} IN ('queued', 'running', 'waiting_model', 'stopping')`),
@@ -7907,10 +7912,10 @@ export const agentSessions = pgTable(
     toolWaitIdx: index("agent_sessions_tool_wait_idx").on(table.waitingOperationId).where(sql`${table.status}='waiting_tool'`),
     heartbeatIdx: index("agent_sessions_heartbeat_idx")
       .on(table.heartbeatSentAt)
-      .where(sql`${table.status} IN ('queued', 'running', 'waiting_model', 'waiting_tool', 'waiting_user', 'stopping')`),
+      .where(sql`${table.status} IN ('queued', 'running', 'waiting_model', 'waiting_tool', 'waiting_transcription', 'waiting_user', 'stopping')`),
     statusCheck: check(
       "agent_sessions_status_check",
-      sql`${table.status} IN ('queued', 'running', 'waiting_model', 'waiting_tool', 'waiting_user', 'stopping', 'finished', 'stopped', 'budget_exhausted', 'failed')`,
+      sql`${table.status} IN ('queued', 'running', 'waiting_model', 'waiting_tool', 'waiting_transcription', 'waiting_user', 'stopping', 'finished', 'stopped', 'budget_exhausted', 'failed')`,
     ),
   }),
 );
