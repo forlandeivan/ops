@@ -7841,6 +7841,7 @@ export const agentSessionStatuses = [
   "queued",
   "running",
   "waiting_model",
+  "waiting_tool",
   "waiting_user",
   "stopping",
   "finished",
@@ -7872,6 +7873,7 @@ export const agentSessions = pgTable(
     leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
     attempt: integer("attempt").notNull().default(0),
     claimsWithoutProgress: integer("claims_without_progress").notNull().default(0),
+    waitingOperationId: uuid("waiting_operation_id"),
     resumeAfter: timestamp("resume_after", { withTimezone: true }),
     modelWaitSince: timestamp("model_wait_since", { withTimezone: true }),
     usage: jsonb("usage").$type<Record<string, number>>().notNull().default(sql`'{}'::jsonb`),
@@ -7902,13 +7904,39 @@ export const agentSessions = pgTable(
       .where(
         sql`${table.status} IN ('finished', 'stopped', 'budget_exhausted', 'failed') AND ${table.resultDeliveredAt} IS NULL`,
       ),
+    toolWaitIdx: index("agent_sessions_tool_wait_idx").on(table.waitingOperationId).where(sql`${table.status}='waiting_tool'`),
     heartbeatIdx: index("agent_sessions_heartbeat_idx")
       .on(table.heartbeatSentAt)
-      .where(sql`${table.status} IN ('queued', 'running', 'waiting_model', 'waiting_user', 'stopping')`),
+      .where(sql`${table.status} IN ('queued', 'running', 'waiting_model', 'waiting_tool', 'waiting_user', 'stopping')`),
     statusCheck: check(
       "agent_sessions_status_check",
-      sql`${table.status} IN ('queued', 'running', 'waiting_model', 'waiting_user', 'stopping', 'finished', 'stopped', 'budget_exhausted', 'failed')`,
+      sql`${table.status} IN ('queued', 'running', 'waiting_model', 'waiting_tool', 'waiting_user', 'stopping', 'finished', 'stopped', 'budget_exhausted', 'failed')`,
     ),
+  }),
+);
+
+export const asyncOperations = pgTable(
+  "async_operations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    sessionId: uuid("session_id").notNull().references(() => agentSessions.id, { onDelete: "cascade" }),
+    operation: text("operation").notNull(),
+    inputHash: text("input_hash").notNull(),
+    request: jsonb("request").notNull(),
+    status: text("status").notNull().default("queued"),
+    attempt: integer("attempt").notNull().default(0),
+    dispatchAt: timestamp("dispatch_at", { withTimezone: true }).notNull().defaultNow(),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    result: jsonb("result"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => ({
+    once: uniqueIndex("async_operations_once").on(t.sessionId, t.operation, t.inputHash),
+    outbox: index("async_operations_outbox").on(t.operation, t.dispatchAt).where(sql`${t.status}='queued'`),
+    lease: index("async_operations_lease").on(t.operation, t.leaseUntil).where(sql`${t.status}='running'`),
+    age: index("async_operations_age").on(t.operation, t.createdAt).where(sql`${t.status} IN ('queued','running')`),
+    state: check("async_operations_state", sql`${t.status} IN ('queued','running','succeeded','failed','cancelled')`),
   }),
 );
 
