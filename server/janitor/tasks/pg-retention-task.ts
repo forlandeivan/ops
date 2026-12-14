@@ -125,7 +125,7 @@ export async function runRetentionTask(
   options: RetentionOptions = {},
 ): Promise<RetentionResult> {
   const now = options.now ?? new Date();
-  const cutoff = computeCutoff(now, resolved.retentionDays);
+  const cutoff = computeCutoff(now, Math.max(resolved.retentionDays, target.minimumRetentionDays ?? 0));
   const maxBatches = options.maxBatchesPerRun ?? DEFAULT_MAX_BATCHES_PER_RUN;
   const dryRunCap = options.dryRunCap ?? maxBatches * resolved.batchSize;
   const requireNonNullAny = resolved.action === "strip_columns" ? target.strippedColumns : undefined;

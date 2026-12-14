@@ -800,6 +800,10 @@ export type AdminAnalyticsEntityType = (typeof adminAnalyticsEntityTypes)[number
 export const adminAnalyticsRollupDay = pgTable("admin_analytics_rollup_day", {
   day: date("day").primaryKey(),
   builtAt: timestamp("built_at", { withTimezone: true }).notNull().default(sql`CURRENT_TIMESTAMP`),
+  /** NULL, пока фоновая пересборка не рассчитала продуктовые показатели за сутки. */
+  productBuiltAt: timestamp("product_built_at", { withTimezone: true }),
+  /** Дата проверки источников. Не повторять досборку пустой истории при каждой итерации. */
+  productCheckedAt: timestamp("product_checked_at", { withTimezone: true }),
 });
 
 export const adminAnalyticsRollupState = pgTable(
@@ -835,6 +839,8 @@ export const adminAnalyticsUserActivityDay = pgTable(
       .notNull()
       .default("cloud"),
     meaningfulActionsCount: integer("meaningful_actions_count").notNull().default(0),
+    /** По одному флагу на функцию. При объединении суток или пространств используем bit_or. */
+    productMask: integer("product_mask"),
     featureBreadth: integer("feature_breadth").notNull().default(0),
     featureAreas: text("feature_areas")
       .array()
@@ -870,6 +876,8 @@ export const adminAnalyticsWorkspaceActivityDay = pgTable(
       .default("cloud"),
     activeUsersCount: integer("active_users_count").notNull().default(0),
     meaningfulActionsCount: integer("meaningful_actions_count").notNull().default(0),
+    /** Суточные счётчики в стабильном порядке server/admin-product-analytics.ts. */
+    productTotals: integer("product_totals").array(),
     featureBreadth: integer("feature_breadth").notNull().default(0),
     featureAreas: text("feature_areas")
       .array()
@@ -7581,12 +7589,44 @@ export const generationPulseBatches = pgTable("generation_pulse_batches", {
   period: timestamp("period", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("generation_pulse_batches_period_idx").on(t.period)]);
 
+/** Fixed-width summaries of physical AI calls and end-to-end knowledge operations. */
+export const aiOperationPulse = pgTable("ai_operation_pulse", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  grain: text("grain").$type<"minute" | "hour">().notNull(),
+  period: timestamp("period", { withTimezone: true }).notNull(),
+  kind: text("kind").notNull(),
+  model: text("model").notNull(),
+  firstMinute: timestamp("first_minute", { withTimezone: true }).notNull(),
+  lastMinute: timestamp("last_minute", { withTimezone: true }).notNull(),
+  requests: bigint("requests", { mode: "number" }).notNull(),
+  errors: bigint("errors", { mode: "number" }).notNull(),
+  timeouts: bigint("timeouts", { mode: "number" }).notNull(),
+  cancelled: bigint("cancelled", { mode: "number" }).notNull(),
+  durationMs: bigint("duration_ms", { mode: "number" }).notNull(),
+  durationCount: bigint("duration_count", { mode: "number" }).notNull(),
+  inputUnits: bigint("input_units", { mode: "number" }).notNull(),
+  inputCount: bigint("input_count", { mode: "number" }).notNull(),
+  outputUnits: bigint("output_units", { mode: "number" }).notNull(),
+  outputCount: bigint("output_count", { mode: "number" }).notNull(),
+  tokens: bigint("tokens", { mode: "number" }).notNull(),
+  tokenCount: bigint("token_count", { mode: "number" }).notNull(),
+  queueMs: bigint("queue_ms", { mode: "number" }).notNull(),
+  queueCount: bigint("queue_count", { mode: "number" }).notNull(),
+  processingMs: bigint("processing_ms", { mode: "number" }).notNull(),
+  processingCount: bigint("processing_count", { mode: "number" }).notNull(),
+  buckets: bigint("buckets", { mode: "number" }).array().notNull(),
+}, (t) => [
+  uniqueIndex("ai_operation_pulse_series_uq").on(t.kind, t.grain, t.period, t.model),
+  index("ai_operation_pulse_cleanup_idx").on(t.period, t.id),
+]);
+
 // Independent delivery receipt. Its lifetime must not follow the chat or workspace.
 export const generationPulseImageQueue = pgTable("generation_pulse_image_queue", {
   id: uuid("id").primaryKey(),
   model: text("model").notNull(),
   outcome: text("outcome").notNull(),
   durationMs: integer("duration_ms"),
+  producedCount: integer("produced_count"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   dueAt: timestamp("due_at", { withTimezone: true }),
   publishedAt: timestamp("published_at", { withTimezone: true }),

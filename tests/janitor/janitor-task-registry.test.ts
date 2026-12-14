@@ -67,8 +67,6 @@ describe("janitor task registry", () => {
         "pg.agent_sessions",
         "agent.session_folders",
         "pg.generation_pulse_minutes",
-        "pg.generation_pulse_hours",
-        "pg.generation_pulse_batches",
         // Пространства, поставленные на удаление (0458): политика касается только пространств,
         // которые человек явно поставил на удаление, поэтому включена из коробки.
         "pg.workspaces.pending_deletion",

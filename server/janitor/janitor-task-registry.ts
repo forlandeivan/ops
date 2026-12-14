@@ -1,4 +1,7 @@
 import {
+  AI_LOAD_POLICY_KEY,
+  AI_LOAD_DEFAULT_RETENTION_DAYS,
+  PULSE_BATCH_RETRY_DAYS,
   WORKSPACE_DELETION_DEFAULT_GRACE_DAYS,
   WORKSPACE_DELETION_POLICY_KEY,
   type CleanupAction,
@@ -18,6 +21,8 @@ import {
  * asr_execution_events). Сроки/включение задаёт администратор; ниже — дефолты.
  */
 export interface JanitorOperation {
+  /** Минимальное время жизни служебного ключа для безопасного повтора операции. */
+  minimumRetentionDays?: number;
   /** Целевая таблица PostgreSQL. */
   table: string;
   /** Колонка-время для отбора по возрасту (cutoff = now - retentionDays). */
@@ -164,41 +169,24 @@ export function operationsOf(task: JanitorTaskDefinition): JanitorOperation[] {
  */
 export const JANITOR_TASKS: readonly JanitorTaskDefinition[] = [
   task({
-    key: "pg.generation_pulse_minutes",
-    label: "Минутная статистика генераций",
-    description: "Удаляет минутные итоги после записи часовых свёрток.",
+    key: AI_LOAD_POLICY_KEY,
+    // 128 active series generate 187,392 minute/hour rows per day. Six-hour sweeps
+    // at 50 batches of 500 would leave an ever-growing tail of expired metrics.
+    intervalMinutes: 30,
+    label: "Метрики AI-нагрузки",
+    description: "Срок хранения минутной и часовой статистики AI-сервисов. Применяется также к опубликованным результатам очереди изображений.",
     category: "llm",
     action: "delete_rows",
     table: "generation_pulse_minutes",
     timeColumn: "period",
+    extraOperations: [
+      { table: "ai_operation_pulse", timeColumn: "period", pkColumn: "id", action: "delete_rows", strippedColumns: [], equalsFilter: null },
+      { table: "generation_pulse_hours", timeColumn: "period", pkColumn: "id", action: "delete_rows", strippedColumns: [], equalsFilter: null },
+      { table: "generation_pulse_batches", minimumRetentionDays: PULSE_BATCH_RETRY_DAYS, timeColumn: "period", pkColumn: "id", action: "delete_rows", strippedColumns: [], equalsFilter: null },
+      { table: "generation_pulse_image_queue", timeColumn: "published_at", pkColumn: "id", action: "delete_rows", strippedColumns: [], equalsFilter: null },
+    ],
     defaultEnabled: true,
-    defaultRetentionDays: 14,
-  }),
-  task({
-    key: "pg.generation_pulse_hours",
-    label: "Часовая статистика генераций",
-    description: "Удаляет часовые итоги генераций старше срока хранения.",
-    category: "llm",
-    action: "delete_rows",
-    table: "generation_pulse_hours",
-    timeColumn: "period",
-    defaultEnabled: true,
-    defaultRetentionDays: 365,
-  }),
-  task({
-    key: "pg.generation_pulse_batches",
-    label: "Подтверждения записи статистики",
-    description: "Удаляет ключи уже записанных пакетов статистики.",
-    category: "llm",
-    action: "delete_rows",
-    table: "generation_pulse_batches",
-    extraOperations: [{
-      table: "generation_pulse_image_queue", timeColumn: "published_at", pkColumn: "id",
-      action: "delete_rows", strippedColumns: [], equalsFilter: null,
-    }],
-    timeColumn: "period",
-    defaultEnabled: true,
-    defaultRetentionDays: 14,
+    defaultRetentionDays: AI_LOAD_DEFAULT_RETENTION_DAYS,
   }),
   // ── LLM ────────────────────────────────────────────────────────────────
   task({

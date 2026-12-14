@@ -48,6 +48,11 @@ export type CleanupRunStatus = (typeof cleanupRunStatuses)[number];
 export const cleanupRunTriggers = ["auto", "manual"] as const;
 export type CleanupRunTrigger = (typeof cleanupRunTriggers)[number];
 
+export const AI_LOAD_POLICY_KEY = "pg.generation_pulse_minutes";
+export const AI_LOAD_DEFAULT_RETENTION_DAYS = 14;
+// A writer can retry the same batch for 14 days after an ambiguous commit.
+export const PULSE_BATCH_RETRY_DAYS = 14;
+
 export const RETENTION_DAYS_MIN = 1;
 export const RETENTION_DAYS_MAX = 3650;
 export const BATCH_SIZE_MIN = 1;

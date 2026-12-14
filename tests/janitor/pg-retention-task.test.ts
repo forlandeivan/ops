@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   computeCutoff,
+  DEFAULT_MAX_BATCHES_PER_RUN,
   runRetentionTask,
   type RetentionStore,
 } from "../../server/janitor/tasks/pg-retention-task";
-import type { JanitorTaskDefinition } from "../../server/janitor/janitor-task-registry";
+import { getJanitorTask, operationsOf, type JanitorTaskDefinition } from "../../server/janitor/janitor-task-registry";
 
 interface FakeRow {
   id: number;
@@ -127,7 +128,32 @@ describe("computeCutoff", () => {
   });
 });
 
+describe("AI metrics cleanup capacity", () => {
+  it("can retire a full day of continuous series without larger batches", () => {
+    const policy = getJanitorTask("pg.generation_pulse_minutes")!;
+    // Eight operations, 64 model names plus the overflow series per operation.
+    const rowsPerDay = 8 * 65 * (24 * 60 + 24);
+    const runsPerDay = Math.floor(24 * 60 / policy.intervalMinutes);
+    expect(policy.defaultBatchSize).toBe(500);
+    expect(runsPerDay * policy.defaultBatchSize * DEFAULT_MAX_BATCHES_PER_RUN).toBeGreaterThan(rowsPerDay);
+  });
+});
+
 describe("runRetentionTask dry_run", () => {
+  it("keeps batch receipts throughout the retry window when metrics expire earlier", async () => {
+    const policy = getJanitorTask("pg.generation_pulse_minutes")!;
+    const receipt = operationsOf(policy).find(op => op.table === "generation_pulse_batches")!;
+    const store = makeFakeStore([2, 15].map(id => ({ id, time: ageDays(id), payload: null })));
+    const result = await runRetentionTask(
+      receipt,
+      { action: "delete_rows", mode: "enforce", retentionDays: 1, batchSize: 10 },
+      store,
+      { now: NOW },
+    );
+    expect(result.deleted).toBe(1);
+    expect(store.rows.map(row => row.id)).toEqual([2]);
+  });
+
   it("counts matches without mutating data", async () => {
     const rows: FakeRow[] = [
       { id: 1, time: ageDays(40), payload: "heavy" },
