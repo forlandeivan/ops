@@ -7148,9 +7148,8 @@ export const updateLlmProviderSchema = z
     },
   );
 
-// Поля, которые OCR-контракт задаёт сам (модель, сообщения с картинкой, отключённый стрим,
-// детерминированная температура). Запрещаем их в additionalBodyFields, иначе через Object.assign
-// в buildVisionOcrRequestBody они тихо переопределяли бы модель/детерминизм (см. дизайн-док §6.7).
+// Модель, сообщения и режим потока задаёт OCR. Температуру выбирает сама модель.
+// Дополнительные поля провайдера не должны менять эти правила.
 const OCR_RESERVED_BODY_FIELD_KEYS = ["model", "messages", "stream", "temperature"] as const;
 
 const ocrProviderAdditionalBodyFieldsSchema = z
@@ -13228,6 +13227,7 @@ export const ingestSchedulerTurns = pgTable("ingest_scheduler_turns", {
 // Очередь пространств приёма — своя на каждую стадию: короткие заходы «готово?» одной стадии
 // (Docling, задание индексации) не отодвигают пространство в очереди за местом в другой (распознавание).
 export const ingestSchedulerStageTurns = pgTable("ingest_scheduler_stage_turns", {
+  lastDispatchClass: text("last_dispatch_class"),
   workspaceId: varchar("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
   stage: text("stage").notNull(),
   lastClaimedAt: timestamp("last_claimed_at", { withTimezone: true }).notNull(),
@@ -13246,6 +13246,76 @@ export const ingestProcessingPolicies = pgTable("ingest_processing_policies", {
   adminIdx: index("ingest_processing_policies_updated_by_admin_id_idx").on(table.updatedByAdminId).where(sql`${table.updatedByAdminId} IS NOT NULL`),
   scopeCheck: check("ingest_processing_policy_scope", sql`(${table.workspaceId} IS NULL AND ${table.scopeKey} = 'instance') OR
     (${table.workspaceId} IS NOT NULL AND ${table.scopeKey} = 'workspace:' || ${table.workspaceId})`),
+}));
+
+/** Общая для реплик выдача прав на запросы OCR, без URL и секретов провайдеров. */
+export const parserResourcePolicy = pgTable("parser_resource_policy", {
+  sampledAt: timestamp("sampled_at", { withTimezone: true }),
+  id: integer("id").primaryKey(),
+  revision: integer("revision").notNull().default(0),
+  policy: jsonb("policy").notNull().default({}),
+}, (t) => ({ single: check("parser_resource_policy_id_check", sql`${t.id}=1`) }));
+
+export const parserReplicas = pgTable("parser_replicas", {
+  id: text("id").primaryKey(),
+  seenAt: timestamp("seen_at", { withTimezone: true }).notNull(),
+  sample: jsonb("sample").notNull(),
+}, (t) => ({ seen: index("parser_replicas_seen").on(t.seenAt) }));
+
+export const parserLoadMinutes = pgTable("parser_load_minutes", {
+  bucket: timestamp("bucket", { withTimezone: true }).primaryKey(),
+  processes: integer("processes").notNull(),
+  pages: integer("pages").notNull(),
+});
+
+export const ocrModelPools = pgTable("ocr_model_pools", {
+  id: text("id").primaryKey(),
+  detected: integer("detected"),
+  observedAt: timestamp("observed_at", { withTimezone: true }),
+  policy: jsonb("policy").notNull().default({}),
+  revision: integer("revision").notNull().default(0),
+  pressureLimit: integer("pressure_limit"),
+  pressureAt: timestamp("pressure_at", { withTimezone: true }),
+}, (t) => ({
+  positive: check("ocr_model_pools_detected_check", sql`${t.detected} > 0`),
+}));
+
+export const ocrModelRoutes = pgTable("ocr_model_routes", {
+  id: text("id").primaryKey(),
+  poolId: text("pool_id").notNull().references(() => ocrModelPools.id),
+  checkedAt: timestamp("checked_at", { withTimezone: true }).notNull(),
+  state: text("state").notNull(),
+});
+
+export const ocrRequests = pgTable("ocr_requests", {
+  id: uuid("id").primaryKey(),
+  poolId: text("pool_id").notNull().references(() => ocrModelPools.id),
+  workspaceId: text("workspace_id").notNull(),
+  actor: text("actor").notNull(),
+  batch: text("batch").notNull(),
+  urgent: boolean("urgent").notNull(),
+  queuedAt: timestamp("queued_at", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  grantedAt: timestamp("granted_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (t) => ({
+  expiry: index("ocr_requests_pool").on(t.poolId, t.expiresAt),
+}));
+
+export const ocrLoadMinutes = pgTable("ocr_load_minutes", {
+  poolId: text("pool_id").notNull().references(() => ocrModelPools.id),
+  bucket: timestamp("bucket", { withTimezone: true }).notNull(),
+  peak: integer("peak").notNull(),
+}, (t) => ({ pk: primaryKey({ columns: [t.poolId, t.bucket] }) }));
+
+export const ocrPoolTurns = pgTable("ocr_pool_turns", {
+  poolId: text("pool_id").notNull().references(() => ocrModelPools.id),
+  workspaceId: text("workspace_id").notNull(),
+  actor: text("actor").notNull(),
+  batch: text("batch").notNull(),
+  servedAt: timestamp("served_at", { withTimezone: true }).notNull(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.poolId, t.workspaceId, t.actor, t.batch] }),
+  expiry: index("ocr_pool_turns_expiry").on(t.poolId, t.servedAt),
 }));
 
 export const ingestBatches = pgTable(
@@ -13285,6 +13355,8 @@ export const ingestBatches = pgTable(
     closedAt: timestamp("closed_at", { withTimezone: true }),
   },
   (table) => ({
+    openOcrIdx: index("ingest_open_ocr_batches").on(table.createdAt.desc(), table.id.desc())
+      .where(sql`${table.status} IN ('processing','collecting') AND NOT ${table.cancelRequested}`),
     createdAtIdx: index("ingest_batches_created_at_idx").on(table.createdAt),
     workspaceStatusCreatedIdx: index("ingest_batches_workspace_status_created_idx").on(
       table.workspaceId,
@@ -13365,6 +13437,7 @@ export const ingestSources = pgTable(
     // Порядок ленты — created_at DESC, id DESC: btree читается в обратную сторону без отдельного DESC-индекса.
     journalCreatedIdx: index("ingest_sources_journal_created_idx").on(table.createdAt, table.id),
     statusCreatedAtIdx: index("ingest_sources_status_created_at_idx").on(table.status, table.createdAt),
+    activePreviewIdx: index("ingest_active_source_preview").on(table.batchId,table.workspaceId,sql`(status='extracting') DESC`,table.updatedAt.desc(),table.id).where(sql`status IN ('extracting','detecting','received','normalizing','persisting','chunking','indexing','needs_attention')`),
     batchStatusIdx: index("ingest_sources_batch_status_idx").on(table.batchId, table.status),
     workspaceStatusUpdatedIdx: index("ingest_sources_workspace_status_updated_idx").on(
       table.workspaceId,
