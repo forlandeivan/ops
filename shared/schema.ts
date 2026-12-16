@@ -1317,6 +1317,7 @@ export const publicApiAgentRuns = pgTable("public_api_agent_runs", {
   agentId: varchar("agent_id").notNull(),
   requestKey: text("request_key").notNull(),
   requestHash: text("request_hash").notNull(),
+  responseSchema: jsonb("response_schema").$type<Record<string, unknown>>(),
   clientReference: text("client_reference"),
   /** Лимит задания в сотых кредита; NULL — ограничено только балансом пространства. */
   maxCreditsCents: bigint("max_credits_cents", { mode: "number" }),
@@ -4845,6 +4846,8 @@ export const agents = pgTable(
     onTranscriptionAutoActionId: varchar("on_transcription_auto_action_id"),
     status: text("status").$type<AgentStatus>().notNull().default("active"),
     sharedChatFiles: boolean("shared_chat_files").notNull().default(false),
+    // Формат результата прямого вызова через API. В чате не применяется.
+    apiResponseSchema: jsonb("api_response_schema").$type<Record<string, unknown>>(),
     // Стартовые подсказки агента: клик по подсказке
     // сразу отправляет сообщение вместо вставки в композер.
     starterPromptsAutoSend: boolean("starter_prompts_auto_send").notNull().default(false),

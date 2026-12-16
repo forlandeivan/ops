@@ -299,6 +299,7 @@ const assistantEditableFieldsSchema = z.object({
   name: optionalString(200),
   description: optionalText(4000),
   systemPrompt: optionalText(PROMPT_TEXT_MAX),
+  apiResponseSchema: z.record(z.string(), z.unknown()).nullable().optional(),
   modelId: optionalString(200),
   llmProviderConfigId: optionalString(200),
   llmModelSelection: z.enum(agentLlmModelSelections).optional(),
@@ -698,6 +699,7 @@ export type AgentDto = {
   name?: string | null;
   description?: string | null;
   systemPrompt?: string | null;
+  apiResponseSchema?: Record<string, unknown> | null;
   modelId?: string | null;
   llmProviderConfigId?: string | null;
   llmModelSelection: AgentLlmModelSelection;
