@@ -6435,9 +6435,8 @@ export const knowledgeBaseAskAiRuns = pgTable("knowledge_base_ask_ai_runs", {
   embeddingProviderId: varchar("embedding_provider_id").references(() => embeddingProviders.id, {
     onDelete: "set null",
   }),
-  llmProviderId: varchar("llm_provider_id").references(() => llmProviders.id, {
-    onDelete: "set null",
-  }),
+  // Снимок провайдера на момент запуска. Удаление подключения не меняет историю RAG.
+  llmProviderId: varchar("llm_provider_id"),
   llmModel: text("llm_model"),
   bm25ResultCount: integer("bm25_result_count"),
   vectorResultCount: integer("vector_result_count"),
