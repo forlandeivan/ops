@@ -9739,6 +9739,21 @@ export const agentWorkflowApprovalRequests = pgTable(
   }),
 );
 
+// Доступ выдаётся по решению конкретной карточки. NULL taskRunId — до закрытия чата.
+export const agentChatGrants = pgTable("agent_chat_grants", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  approvalId: uuid("approval_id").notNull().references(() => agentWorkflowApprovalRequests.id, { onDelete: "cascade" }),
+  chatId: varchar("chat_id").notNull().references(() => chatSessions.id, { onDelete: "cascade" }),
+  taskRunId: uuid("task_run_id").references(() => agentWorkflowRuns.id, { onDelete: "cascade" }),
+  scopeHash: text("scope_hash").notNull(),
+  label: text("label").notNull(),
+}, (table) => ({
+  approval: index("agent_chat_grants_approval_idx").on(table.approvalId),
+  chatScope: uniqueIndex("agent_chat_grants_chat_scope_idx").on(table.chatId, table.scopeHash).where(sql`${table.taskRunId} IS NULL`),
+  runScope: uniqueIndex("agent_chat_grants_run_scope_idx").on(table.taskRunId, table.scopeHash).where(sql`${table.taskRunId} IS NOT NULL`),
+  chat: index("agent_chat_grants_chat_idx").on(table.chatId),
+}));
+
 export type AgentWorkflowApprovalRequest = typeof agentWorkflowApprovalRequests.$inferSelect;
 export type AgentWorkflowApprovalRequestInsert = typeof agentWorkflowApprovalRequests.$inferInsert;
 
